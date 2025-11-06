@@ -1,0 +1,38 @@
+id: aws-s3-public-bucket
+
+info:
+  name: AWS S3 Public Bucket Detection
+  author: hunter
+  severity: medium
+  description: Detects publicly accessible S3 buckets (non-invasive check)
+  classification:
+    tier: 1
+  tags: aws,s3,misconfiguration,fast-detect
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+
+    matchers-condition: and
+    matchers:
+      - type: word
+        part: header
+        words:
+          - "AmazonS3"
+
+      - type: status
+        status:
+          - 200
+
+      - type: word
+        part: body
+        words:
+          - "<ListBucketResult"
+          - "<?xml"
+        condition: and
+
+    extractors:
+      - type: regex
+        regex:
+          - '<Name>([^<]+)</Name>'
