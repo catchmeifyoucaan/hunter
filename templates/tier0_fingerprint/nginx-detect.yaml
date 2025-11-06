@@ -1,0 +1,28 @@
+id: nginx-detect
+
+info:
+  name: Nginx Server Detection
+  author: hunter
+  severity: info
+  description: Detects Nginx web server from headers
+  classification:
+    tier: 0
+  tags: fingerprint,nginx
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+
+    matchers-condition: or
+    matchers:
+      - type: word
+        part: header
+        words:
+          - "nginx"
+        case-insensitive: true
+
+    extractors:
+      - type: kval
+        kval:
+          - server

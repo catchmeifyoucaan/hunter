@@ -1,0 +1,33 @@
+id: s3-bucket-confirm
+
+info:
+  name: S3 Bucket Exposure Confirmation
+  author: hunter
+  severity: medium
+  description: Confirms S3 bucket exposure with additional checks (safe, idempotent)
+  classification:
+    tier: 2
+  tags: aws,s3,confirmation
+
+http:
+  - method: HEAD
+    path:
+      - "{{BaseURL}}"
+
+    matchers-condition: and
+    matchers:
+      - type: word
+        part: header
+        words:
+          - "AmazonS3"
+
+      - type: status
+        status:
+          - 200
+          - 403
+
+    extractors:
+      - type: kval
+        kval:
+          - x-amz-bucket-region
+          - x-amz-request-id

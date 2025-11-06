@@ -1,0 +1,175 @@
+version: '3.8'
+
+services:
+  # PostgreSQL Database
+  postgres:
+    image: postgres:15-alpine
+    container_name: hunter-postgres
+    environment:
+      POSTGRES_USER: hunter
+      POSTGRES_PASSWORD: hunter
+      POSTGRES_DB: hunter
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hunter"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Redis (for Celery broker and cache)
+  redis:
+    image: redis:7-alpine
+    container_name: hunter-redis
+    command: redis-server --appendonly yes
+    volumes:
+      - redis_data:/data
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Control Plane API
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    container_name: hunter-api
+    environment:
+      DATABASE_URL: postgresql://hunter:hunter@postgres:5432/hunter
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/1
+      CELERY_RESULT_BACKEND: redis://redis:6379/2
+      API_HOST: 0.0.0.0
+      API_PORT: 8000
+      DEBUG: "true"
+      LOG_LEVEL: INFO
+      # Add your secrets here or use .env file
+      # ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
+      # TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN}
+      # TELEGRAM_PRIVATE_CHAT_ID: ${TELEGRAM_PRIVATE_CHAT_ID}
+    volumes:
+      - ./src:/app/src
+      - ./alembic:/app/alembic
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # Celery Workers (Discovery Queue)
+  worker-discovery:
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
+    container_name: hunter-worker-discovery
+    command: celery -A src.queue.celery_app worker -Q discovery --loglevel=info --concurrency=2
+    environment:
+      DATABASE_URL: postgresql://hunter:hunter@postgres:5432/hunter
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/1
+      CELERY_RESULT_BACKEND: redis://redis:6379/2
+      LOG_LEVEL: INFO
+    volumes:
+      - ./src:/app/src
+      - ./templates:/app/templates
+    depends_on:
+      - postgres
+      - redis
+    restart: unless-stopped
+
+  # Celery Workers (Scan Queue)
+  worker-scan:
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
+    container_name: hunter-worker-scan
+    command: celery -A src.queue.celery_app worker -Q scan,fingerprint,confirm --loglevel=info --concurrency=4
+    environment:
+      DATABASE_URL: postgresql://hunter:hunter@postgres:5432/hunter
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/1
+      CELERY_RESULT_BACKEND: redis://redis:6379/2
+      LOG_LEVEL: INFO
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
+    volumes:
+      - ./src:/app/src
+      - ./templates:/app/templates
+    depends_on:
+      - postgres
+      - redis
+    restart: unless-stopped
+
+  # Celery Workers (Triage Queue)
+  worker-triage:
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
+    container_name: hunter-worker-triage
+    command: celery -A src.queue.celery_app worker -Q triage --loglevel=info --concurrency=2
+    environment:
+      DATABASE_URL: postgresql://hunter:hunter@postgres:5432/hunter
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/1
+      CELERY_RESULT_BACKEND: redis://redis:6379/2
+      LOG_LEVEL: INFO
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN}
+      TELEGRAM_PRIVATE_CHAT_ID: ${TELEGRAM_PRIVATE_CHAT_ID}
+    volumes:
+      - ./src:/app/src
+      - ./templates:/app/templates
+    depends_on:
+      - postgres
+      - redis
+    restart: unless-stopped
+
+  # Prometheus (metrics)
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: hunter-prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+    volumes:
+      - ./deployment/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml
+      - prometheus_data:/prometheus
+    ports:
+      - "9090:9090"
+    restart: unless-stopped
+
+  # Grafana (dashboards)
+  grafana:
+    image: grafana/grafana:latest
+    container_name: hunter-grafana
+    environment:
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_USERS_ALLOW_SIGN_UP=false
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./deployment/grafana/dashboards:/etc/grafana/provisioning/dashboards
+      - ./deployment/grafana/datasources:/etc/grafana/provisioning/datasources
+    ports:
+      - "3000:3000"
+    depends_on:
+      - prometheus
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+  redis_data:
+  prometheus_data:
+  grafana_data:
+
+networks:
+  default:
+    name: hunter-network

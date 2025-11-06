@@ -1,0 +1,63 @@
+# Dockerfile for Hunter Worker (with scanning tools)
+
+FROM python:3.11-slim
+
+WORKDIR /app
+
+# Install system dependencies and scanning tools
+RUN apt-get update && apt-get install -y \
+    gcc \
+    git \
+    wget \
+    unzip \
+    dnsutils \
+    postgresql-client \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install Go (required for some tools)
+RUN wget https://go.dev/dl/go1.21.5.linux-amd64.tar.gz && \
+    tar -C /usr/local -xzf go1.21.5.linux-amd64.tar.gz && \
+    rm go1.21.5.linux-amd64.tar.gz
+
+ENV PATH="/usr/local/go/bin:${PATH}"
+ENV GOPATH="/root/go"
+ENV PATH="${GOPATH}/bin:${PATH}"
+
+# Install scanning tools
+RUN go install -v github.com/projectdiscovery/nuclei/v3/cmd/nuclei@latest && \
+    go install -v github.com/projectdiscovery/subfinder/v2/cmd/subfinder@latest && \
+    go install -v github.com/projectdiscovery/httpx/cmd/httpx@latest
+
+# Install amass
+RUN wget https://github.com/owasp-amass/amass/releases/download/v4.2.0/amass_Linux_amd64.zip && \
+    unzip amass_Linux_amd64.zip && \
+    mv amass_Linux_amd64/amass /usr/local/bin/ && \
+    rm -rf amass_Linux_amd64*
+
+# Update nuclei templates
+RUN nuclei -update-templates
+
+# Copy Python dependencies
+COPY pyproject.toml .
+RUN pip install --no-cache-dir -e .
+
+# Copy application code
+COPY src/ ./src/
+COPY templates/ ./templates/
+
+# Create non-root user
+RUN useradd -m -u 1000 hunter && \
+    chown -R hunter:hunter /app && \
+    mkdir -p /home/hunter/.config && \
+    chown -R hunter:hunter /home/hunter
+
+USER hunter
+
+# Set tool paths
+ENV NUCLEI_BINARY="/root/go/bin/nuclei"
+ENV SUBFINDER_BINARY="/root/go/bin/subfinder"
+ENV AMASS_BINARY="/usr/local/bin/amass"
+ENV NUCLEI_TEMPLATES_DIR="/app/templates"
+
+# Run Celery worker
+CMD ["celery", "-A", "src.queue.celery_app", "worker", "--loglevel=info", "--concurrency=4"]
